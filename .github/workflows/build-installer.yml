@@ -1,0 +1,76 @@
+# Builds the TallyPrime Windows installer from tallyprime-2 (main) on a
+# GitHub Windows machine and publishes it as Tally-Prime-Setup.exe on the
+# release below. Run it from the Actions tab ("Run workflow").
+#
+# Needs one repository secret: TALLYPRIME_SRC_TOKEN, a fine-grained token
+# with read-only Contents access to harshildesai152/tallyprime-2 only.
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish or update
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out tallyprime-2 (main)
+        uses: actions/checkout@v4
+        with:
+          repository: harshildesai152/tallyprime-2
+          ref: main
+          token: ${{ secrets.TALLYPRIME_SRC_TOKEN }}
+          path: src
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install packages
+        working-directory: src
+        run: npm ci --no-fund --no-audit
+
+      - name: Build the app screens
+        working-directory: src
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+      - name: Prepare the desktop app
+        working-directory: src
+        run: npm run prepare:electron
+
+      - name: Build the installer
+        working-directory: src
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Name it Tally-Prime-Setup.exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem src/release -Filter "*Setup*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "No installer was produced." }
+          Copy-Item $exe.FullName -Destination Tally-Prime-Setup.exe
+          Get-Item Tally-Prime-Setup.exe | Select-Object Name, Length
+
+      - name: Publish on the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --repo $env:GITHUB_REPOSITORY --title "TallyPrime $env:TAG" --notes "TallyPrime Windows desktop installer." --latest
+          }
+          gh release upload $env:TAG Tally-Prime-Setup.exe --repo $env:GITHUB_REPOSITORY --clobber
