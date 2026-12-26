@@ -1,6 +1,9 @@
 # Builds the TallyPrime Windows installer from tallyprime-2 (main) on a
-# GitHub Windows machine and publishes it as Tally-Prime-Setup.exe on the
-# release below. Run it from the Actions tab ("Run workflow").
+# GitHub Windows machine and publishes it on a new release v1.0.<run number>,
+# marked latest: Tally-Prime-Setup.exe (the website's download link), its
+# .blockmap and latest.yml (what installed apps read to auto-update). Each
+# run gets a higher version, so installed apps see it as an update.
+# Run it from the Actions tab ("Run workflow").
 #
 # Needs one repository secret: TALLYPRIME_SRC_TOKEN, a fine-grained token
 # with read-only Contents access to harshildesai152/tallyprime-2 only.
@@ -9,10 +12,10 @@ name: Build Windows installer
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: Release tag to publish or update
-        required: true
-        default: v1.0.0
+      version:
+        description: Version to publish (leave empty for 1.0.<run number>)
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -49,28 +52,38 @@ jobs:
         working-directory: src
         run: npm run prepare:electron
 
+      - name: Set the app version
+        id: ver
+        shell: pwsh
+        env:
+          WANT: ${{ inputs.version }}
+        run: |
+          $v = if ($env:WANT) { $env:WANT } else { "1.0.${{ github.run_number }}" }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3" }
+          Push-Location src/electron
+          npm pkg set version=$v
+          Pop-Location
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v"
+
       - name: Build the installer
         working-directory: src
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder --win nsis --publish never
 
-      - name: Name it Tally-Prime-Setup.exe
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem src/release -Filter "*Setup*.exe" | Select-Object -First 1
-          if (-not $exe) { throw "No installer was produced." }
-          Copy-Item $exe.FullName -Destination Tally-Prime-Setup.exe
-          Get-Item Tally-Prime-Setup.exe | Select-Object Name, Length
-
-      - name: Publish on the release
+      - name: Publish on a new release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          $files = @("src/release/Tally-Prime-Setup.exe", "src/release/Tally-Prime-Setup.exe.blockmap", "src/release/latest.yml")
+          foreach ($f in $files) { if (-not (Test-Path $f)) { throw "Missing $f" } }
+          $tag = "v$env:VERSION"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $env:TAG --repo $env:GITHUB_REPOSITORY --title "TallyPrime $env:TAG" --notes "TallyPrime Windows desktop installer." --latest
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --title "TallyPrime $tag" --notes "TallyPrime Windows desktop app $tag." --latest
           }
-          gh release upload $env:TAG Tally-Prime-Setup.exe --repo $env:GITHUB_REPOSITORY --clobber
+          gh release upload $tag @files --repo $env:GITHUB_REPOSITORY --clobber
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --latest
